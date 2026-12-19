@@ -1,5 +1,6 @@
 import "dotenv/config";
 
+import { readFile } from "node:fs/promises";
 import express from "express";
 import cors from "cors";
 
@@ -31,11 +32,28 @@ app.use((req, res) => {
 });
 app.use(errorHandler);
 
+// Creates the tables from db/schema.sql if they don't exist yet (safe to run on every start).
+async function ensureSchema() {
+  const sql = await readFile(new URL("./db/schema.sql", import.meta.url), "utf8");
+  const statements = sql
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("--"))
+    .join("\n")
+    .split(";")
+    .map((statement) => statement.trim())
+    .filter(Boolean);
+  for (const statement of statements) {
+    await db.query(statement);
+  }
+}
+
 async function startServer() {
   try {
     const connection = await db.getConnection();
     connection.release();
     console.log("connected to database");
+    await ensureSchema();
+    console.log("database tables ready");
 
     const server = app.listen(PORT, () => {
       console.log(`server is running on http://localhost:${PORT}`);
