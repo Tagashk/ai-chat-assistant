@@ -22,8 +22,12 @@ app.set("trust proxy", 1);
 app.use(cors({ origin: allowedOrigins }));
 app.use(express.json({ limit: "20kb" }));
 
+// Database status, so problems are visible at /api/health without reading server logs.
+const dbStatus = { ready: false, error: null };
+
 app.get("/api/health", (req, res) => {
-  res.json({ success: true, message: "OK" });
+  if (dbStatus.ready) return res.json({ success: true, message: "OK" });
+  res.status(503).json({ success: false, message: "Database not connected", error: dbStatus.error });
 });
 app.use("/api", mainRouter);
 
@@ -47,25 +51,30 @@ async function ensureSchema() {
   }
 }
 
-async function startServer() {
+// Connects to the database and creates the tables; retries every 30 seconds until it works.
+async function connectDatabase() {
   try {
     const connection = await db.getConnection();
     connection.release();
-    console.log("connected to database");
     await ensureSchema();
-    console.log("database tables ready");
-
-    const server = app.listen(PORT, () => {
-      console.log(`server is running on http://localhost:${PORT}`);
-    });
-    server.on("error", (err) => {
-      console.error("server error:", err);
-      process.exit(1);
-    });
+    dbStatus.ready = true;
+    dbStatus.error = null;
+    console.log("connected to database, tables ready");
   } catch (error) {
-    console.error("error starting server:", error.message);
-    process.exit(1);
+    // Only the error code (e.g. ER_ACCESS_DENIED_ERROR) is shown publicly, never details or passwords.
+    dbStatus.error = error.code || "DB_CONNECTION_FAILED";
+    console.error("database connection failed:", error.code, error.message);
+    setTimeout(connectDatabase, 30000);
   }
 }
 
-startServer();
+// Start the web server first, so the app stays reachable even if the database is not ready yet.
+const server = app.listen(PORT, () => {
+  console.log(`server is running on http://localhost:${PORT}`);
+});
+server.on("error", (err) => {
+  console.error("server error:", err);
+  process.exit(1);
+});
+
+connectDatabase();
